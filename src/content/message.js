@@ -20,7 +20,20 @@
     "address,article,aside,blockquote,dd,div,dl,dt,fieldset,figure,footer,form,h1,h2,h3,h4,h5,h6," +
     "header,hr,li,main,nav,ol,p,pre,section,table,tbody,thead,tfoot,tr,td,th,ul";
   const PGP_ARMOR = /-----BEGIN PGP MESSAGE-----/;
-  const SAFE_URL = /^(https?:|mailto:|cid:|#|[^:]*$)/i;
+  // Thunderbird's own header blocks (Subject, From, Date, To) inside the page:
+  // hidden for an opened .eml file, shown for a forwarded email inside another.
+  // Only the email's content is detected and translated, never these.
+  const TB_HEADERS = ".moz-main-header, .moz-header-part1, .moz-header-part2, .moz-header-part3";
+  // Addresses on copied tags are exact copies of what Thunderbird already showed
+  // (tel:, ftp:, embedded data: images...). Only kinds that could run code or
+  // open local files are removed, and data: only as an image.
+  const isUnsafeUrl = (name, el, value) => {
+    // URL parsers ignore spaces, tabs, line breaks and control characters in the scheme.
+    const v = value.replace(/[\u0000-\u0020\u007f]/g, "").toLowerCase();
+    if (/^(javascript|vbscript|file):/.test(v)) return true;
+    if (v.startsWith("data:")) return !(name === "src" && el.localName === "img" && v.startsWith("data:image/"));
+    return false;
+  };
 
   // Size limits. Long emails are translated in parts ("Translate more").
   const BATCH_CHARS = 100000; // per part
@@ -92,6 +105,7 @@
     let out = "";
     while (out.length < max && walker.nextNode()) {
       if (skip.has(walker.currentNode.parentNode?.nodeName?.toUpperCase())) continue;
+      if (walker.currentNode.parentElement?.closest(TB_HEADERS)) continue;
       const t = walker.currentNode.data.slice(0, max + 64).trim();
       if (t) out += (out ? " " : "") + t;
     }
@@ -164,6 +178,7 @@
     if (el === host) return true;
     if (SKIP_TAGS.has(el.tagName.toUpperCase())) return true;
     if (el.getAttribute("translate") === "no" || el.classList.contains("notranslate")) return true;
+    if (el.matches(TB_HEADERS)) return true;
     return getComputedStyle(el).display === "none";
   }
 
@@ -241,6 +256,13 @@
     return ranges.length ? cutOut(textNode, ranges) : [textNode];
   }
 
+  // A link whose text is an address (Thunderbird's own links in plain text, or a
+  // URL / email address as link text) is kept exactly as shown: if the engine
+  // changed that text, the link would show a different address than it opens.
+  const ADDRESS_TEXT = /^(?:[a-z][a-z0-9+.-]*:\S+|www\.\S+|[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+)$/i;
+  const isAddressLink = (el) =>
+    el.localName === "a" && (/\bmoz-txt-link-/.test(el.getAttribute("class") || "") || ADDRESS_TEXT.test((el.textContent || "").trim().replace(/^"(.*)"$/, "$1")));
+
   /** An inline element that is only a separator, like <span>-----</span>. */
   const isSeparatorElement = (el) => {
     const t = el.textContent || "";
@@ -311,7 +333,7 @@
         } else if (child.nodeType === Node.ELEMENT_NODE) {
           if (child === host) {
             flush();
-          } else if (isInline(child) && isSeparatorElement(child)) {
+          } else if (isInline(child) && (isSeparatorElement(child) || isAddressLink(child))) {
             flush(); // left untranslated
           } else if (isInline(child)) {
             run.push(child);
@@ -352,10 +374,11 @@
    * javascript: links are always removed.
    */
   function sanitize(html, allowed, resources) {
-    const tpl = document.createElement("template");
-    tpl.innerHTML = html;
+    // Parsed in a separate, inert document (nothing in it runs or loads), the
+    // same way Thunderbird parses the email itself.
+    const parsed = new DOMParser().parseFromString(`<!doctype html><html><body>${html}</body></html>`, "text/html").body;
     let unwrapped = 0;
-    for (const el of [...tpl.content.querySelectorAll("*")]) {
+    for (const el of [...parsed.querySelectorAll("*")]) {
       const tag = el.tagName.toUpperCase();
       if (["SCRIPT", "IFRAME", "OBJECT", "EMBED", "LINK", "META", "BASE", "FORM", "STYLE", "TEMPLATE"].includes(tag)) {
         el.remove();
@@ -374,13 +397,15 @@
           continue;
         }
         if (name.startsWith("on")) el.removeAttribute(attr.name);
-        else if (["href", "src", "xlink:href", "action", "formaction"].includes(name) && !SAFE_URL.test(attr.value.trim())) {
+        else if (["href", "src", "xlink:href", "action", "formaction"].includes(name) && isUnsafeUrl(name, el, attr.value)) {
           el.removeAttribute(attr.name);
         }
       }
     }
     if (unwrapped) dlog("sanitize-unwrapped", { count: unwrapped }, "warn");
-    return tpl.content;
+    const out = document.createDocumentFragment();
+    out.append(...parsed.childNodes);
+    return out;
   }
 
   /** Everything in the message that can load something, as "attr:value" strings. */
@@ -471,8 +496,8 @@
       contain: "none", "content-visibility": "visible",
     })) host.style.setProperty(prop, value, "important");
     const shadow = host.attachShadow({ mode: "closed" });
+    // Fixed markup only; the CSS goes in as text (nothing from the email is inserted).
     shadow.innerHTML = `
-      <style>${STYLE}</style>
       <div class="bar" role="region" aria-label="Translation">
         <span class="msg"></span>
         <select class="from" aria-label="Translate from"></select>
@@ -487,6 +512,9 @@
         <button class="close" title="Close" aria-label="Close">×</button>
         <div class="progress" hidden><div></div></div>
       </div>`;
+    const style = document.createElement("style");
+    style.textContent = STYLE;
+    shadow.prepend(style);
     const $ = (s) => shadow.querySelector(s);
     ui = {
       bar: $(".bar"), msg: $(".msg"), from: $(".from"), to: $(".to"), arrow: $(".arrow"),

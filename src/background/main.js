@@ -627,12 +627,49 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   return undefined;
 });
 
+/**
+ * Thunderbird adds a registered message-view script only to emails displayed
+ * after registering. An email already shown (e.g. restored when Thunderbird
+ * starts) gets it here. Only single emails: the thread summary view has no
+ * displayed message and is left alone. The script itself refuses to run twice.
+ */
+async function injectIfMissing(tabId) {
+  const msg = await messenger.messageDisplay.getDisplayedMessage(tabId).catch(() => null);
+  if (!msg) return false;
+  const answers = await browser.tabs.sendMessage(tabId, { cmd: "ping" }).then(() => true, () => false);
+  if (answers) return false;
+  await browser.tabs.executeScript(tabId, { file: "/content/message.js" });
+  return true;
+}
+
+async function injectIntoOpenMessages() {
+  let count = 0;
+  for (const tab of await browser.tabs.query({}).catch(() => [])) {
+    try {
+      if (await injectIfMissing(tab.id)) count++;
+    } catch (error) {
+      logError("background", "message-view-script-inject-failed", { tabId: tab.id, error });
+    }
+  }
+  if (count) logWarn("background", "message-view-script-injected", { count });
+}
+
 messenger.messageDisplayAction.onClicked.addListener(async (tab) => {
   log("action", "clicked", { tabId: tab.id, tabType: tab.type });
   try {
     await browser.tabs.sendMessage(tab.id, { cmd: "toggle" });
     log("action", "toggle-delivered", { tabId: tab.id });
   } catch (error) {
+    // The email may have been shown before the script was registered.
+    if (await injectIfMissing(tab.id).catch(() => false)) {
+      try {
+        await browser.tabs.sendMessage(tab.id, { cmd: "toggle" });
+        log("action", "toggle-delivered", { tabId: tab.id, injected: true });
+        return;
+      } catch (retryError) {
+        error = retryError;
+      }
+    }
     logError("action", "toggle-not-delivered", { tabId: tab.id, error });
   }
 });
@@ -651,6 +688,7 @@ messenger.messageDisplayAction.onClicked.addListener(async (tab) => {
     await messenger.messageDisplayScripts.register({ js: [{ file: "/content/message.js" }] });
     startup.registered = true;
     log("background", "message-view-script-registered", {});
+    await injectIntoOpenMessages();
   } catch (error) {
     startup.registerError = error.message;
     logError("background", "message-view-script-register-failed", { error });

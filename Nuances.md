@@ -1,6 +1,6 @@
 # Thunderbird nuances
 
-Thunderbird-specific behaviour found while building this add-on (tested on Thunderbird 160), with what we did about each. The architecture is described in README.md.
+Thunderbird-specific behaviour found while building this add-on (tested on Thunderbird 140.17.0esr and 160.0), with what we did about each. The architecture is described in README.md.
 
 ## Message view and content script
 
@@ -16,8 +16,15 @@ Thunderbird-specific behaviour found while building this add-on (tested on Thund
 | Email CSS applies inside the message document. It can hide or move the bar (`display:none !important`, `left:-9999px`) or add text with `::before`. | Fixed: a custom element, inline `!important` resets, a closed shadow root, and a random-id pseudo-element guard. The trusted state is shown on the toolbar badge (`messageDisplayAction.setBadgeText/setTitle` per tab). |
 | CSS on an ancestor (`body { opacity: 0 }` or `clip-path`) hides everything inside it, the bar included; no style on the bar can undo that. Tested in the sandbox with screenshots: `opacity` blanks the whole email, `clip-path` hides only the bar while the translated text stays visible. Add-ons have no API for a bar outside the message (like Thunderbird's remote-content bar); only an Experiment API could, with full Thunderbird access. | Accepted. The toolbar button and badge are the trusted state and still work. |
 | Thunderbird never runs scripts in email: `<script>`, event handlers, `javascript:` links (even when clicked), `<meta refresh>` and `srcdoc` frames all stayed inert (tested in the sandbox, see Security.md). | Relied on, plus the add-on's own sanitizing: handlers and unsafe URLs are removed from translated text anyway. |
-| In plain-text mail, Thunderbird turns a quoted `"javascript:alert(1)"` into a real `javascript:` link. Clicking it did nothing. | Translated text drops it (only http, https, mailto, cid and relative links are kept). **Show original** brings Thunderbird's link back. |
+| In plain-text mail, Thunderbird turns a quoted `"javascript:alert(1)"` into a real `javascript:` link. Clicking it did nothing. | Translated text drops it (`javascript:`, `vbscript:`, `file:` and non-image `data:` addresses are always removed). **Show original** brings Thunderbird's link back. |
 | Frames, objects and embeds inside translated text (`<iframe>`, `<object>`, `<embed>`) are removed from the translated view. | Accepted (safer). **Show original** shows them again. |
+| Senders can mark text "don't translate": the HTML attribute `translate="no"` (standard) or `class="notranslate"` (Google Translate's convention). Seen in template emails (shop newsletters, order and shipping confirmations) for brand and product names, order numbers and codes. | Respected, like Firefox and Google Translate do: the marked element and everything inside it stays as it is. |
+| Thunderbird adds a registered message-view script only to emails displayed *after* registering. An email already shown when the add-on starts (e.g. reopened when Thunderbird starts) got no script: no bar, and **Translate** did nothing. Common on 140: 10 of 11 sandbox starts. | Fixed: after registering, the script is added to emails already open (`tabs.executeScript`), and a toolbar click adds it if it's missing. The script refuses to run twice (never more than one bar). The summary view is left alone. |
+| For an email opened as an `.eml` file, Thunderbird puts its own header block (Subject, From, Date, To; `.moz-main-header`) into the page, hidden. A forwarded email shown inside another one has a visible one (`.moz-header-part1/2/3`). Its English labels tipped a short German email to "English, 53%". | Fixed: header blocks are skipped for detection and translation; only the email's content is used ("German, 98%"). |
+| Thunderbird turns URLs and addresses in plain text into links (`moz-txt-link-*`). Sent to the engine, their text broke: cut off (`https://beispiel.`), words pulled in (`at www…`), words translated (`dateien` → `filen`). | Fixed: links whose text is a URL or an email address are never sent to the engine; the text around them is translated in pieces. A link can't show a different address than it opens. |
+| Pictures embedded in the email (`data:image/…`), `tel:` and `ftp:` links were removed from translated text by the add-on's own link rules, although Thunderbird showed them. | Fixed: what Thunderbird showed is kept (exact copies only); only `javascript:`, `vbscript:`, `file:` and non-image `data:` are removed. |
+| With scripts off, Thunderbird reads `<noscript>` content as elements. Parsing translated HTML in a `<template>` read it as text, so its markup (`<img …>`) could show up as text. | Fixed: translated HTML is parsed with `DOMParser`, like Thunderbird parses the email. Compared side by side in the sandbox (about 9,000 cases on 140 and 160): identical except `<noscript>`. |
+| Hidden text (newsletter preview text, mobile-only copies) is read by language detection but never translated. | Accepted for now: checking visibility per text node needs layout and would slow every email. |
 | Reading `innerText` forces layout on every email open. | Fixed: a `TreeWalker` over text nodes, and `textContent` for the PGP armor check (it also finds hidden armor). |
 | Plain-text mail is rendered as preformatted text. Lines, column spaces and separator lines are plain characters inside text nodes. | Fixed: split per laid-out line and per column cell; gaps and separators are never sent to the engine. See "Engine". |
 
@@ -62,7 +69,7 @@ Approaches tried during development:
 
 Measured with real PGP/MIME email in the sandbox (throwaway RSA-4096 keys): `decrypt:true` 409–461 ms, `decrypt:false` 3–16 ms.
 
-## Measured timings (sandbox, Thunderbird 160)
+## Measured timings (sandbox, Thunderbird 160.0)
 
 | What | Before | After | Change |
 |---|---|---|---|
@@ -97,6 +104,14 @@ An early development build's debug log already showed the same per-character spe
 | On short texts the detector can confuse closely related languages. | Skipped: a detector limit. The user can pick the language in the bar. |
 | Detection runs once per email on the first 4,000 characters of text, newest reply first. In a thread whose new reply is in English and whose quoted history is in another language, the email counts as English, so auto-translate doesn't start. | Accepted: per-section detection was considered and declined. Manual: pick the "from" language in the bar. |
 
+## Thunderbird versions
+
+| Nuance | Action |
+|---|---|
+| Thunderbird 128 ESR has had no release since 128.14.0; Mozilla's updater moved a 128 test copy straight to 140.17. | Minimum is 140.0. Tested on 140.17.0esr and 160.0. |
+| The mail API definitions the add-on uses (`messages.getFull` with `decrypt` and `decryptionStatus`, `messageDisplay`, `messageDisplayScripts`, `messageDisplayAction`) are identical in 128, 140 and 160. | Noted (compared from the schemas inside each Thunderbird). |
+| `data_collection_permissions` (the store's "what data does it collect") is supported by the 140 and 160 manifest rules. | Declared as `none`. |
+
 ## Engine output in emails (Bergamot)
 
 Not Thunderbird itself, but seen on every email.
@@ -117,9 +132,10 @@ Not Thunderbird itself, but seen on every email.
 | Thunderbird finds profiles through the home folder (`~/Library/Thunderbird`). | Sandbox runs set a fake `HOME` and `CFFIXED_USER_HOME`, plus `-no-remote -headless -profile <tmp>`. The real profile is never touched. |
 | macOS creates an empty `Desktop` folder in the fake home with the ACL `group:everyone deny delete` (the same rule as the real Desktop), so `rm -rf` fails with "Permission denied". Not the privacy popup: the folder is in a temp path, and the same ACL alone reproduces it. | Fixed: cleanup clears ACLs (`chmod -RN`) before `rm -rf`. It deletes only `$TMPDIR/omt-sandbox.*` and `/tmp/omtg.*`, resolved through symlinks, and refuses anything in the real home. |
 | Unprotected secret keys in the profile's `secring.gpg` are accepted. After 30 s Thunderbird protects them automatically. | Used for the test keys. |
-| The first start with new key rings doesn't open the `.eml` given on the command line (key store setup). | Test: a plain email is opened first. |
+| One of the first starts with new key rings doesn't open the `.eml` given on the command line (key store setup): the 1st start on 160, the 2nd on 140. The test keys are protected about 30 s after starting. | Test: warm-up starts (not counted) until 2 in a row display the email, each running at least 40 s. |
+| A Thunderbird under test can update itself: a 128 ESR copy became 140.17 mid-run and restarted without `-headless`, holding the profile. | Sandbox runs set `app.update.disabledForTesting` with Marionette on (local port, sandbox only), so the tested app, and the installed app the sandbox uses, never change. |
+| macOS kills a signed app whose bundle was changed (exit 137, "sealed resource is missing") and blocks changing a launched app's permissions. | Downloaded test copies are left exactly as Mozilla ships them. |
 | `openpgp.loglevel = "Debug"` logs each decryption ("Starting decryption"). | Used to confirm Thunderbird's decryption behaviour. |
 | Thunderbird's own Remote Settings client logs `HTTP 400 … _since` errors. | Not ours; ignored. |
-| One run logged 2 unexplained requests (`GET /`, `/favicon.ico`) on the local remote-content test server; not seen in 14 reruns. Likely a dev tool probing the new port. | Ignored; the script now labels every request. |
 | gpg's socket path limit (~104 characters on macOS) breaks long temporary paths ("No agent running"). | Test keys live in a short `/tmp/omtg.*` folder, which is deleted afterwards. |
 | Thunderbird has no `tabs.captureVisibleTab`, so the add-on can't take a screenshot of the email view itself. | Screenshots are taken over Marionette (local port only, sandbox runs only). Used to test whether email CSS can hide the bar: two made-up emails, one with `body { opacity: 0 }` and one with `body { clip-path: inset(…) }`. Result: `opacity` blanks the whole email, bar included; `clip-path` hides only the bar while the translated text stays visible. Accepted (see "Message view and content script"). |

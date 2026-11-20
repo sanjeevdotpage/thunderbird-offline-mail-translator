@@ -19,7 +19,7 @@ Thunderbird has no built-in email translation yet ([bug 1823007](https://bugzill
 - Language packs are downloaded once from Mozilla, checked with SHA-256, and saved in the add-on's own data (IndexedDB). After that it works offline.
 - Translating between two non-English languages goes through English (e.g. German → English → French), like Firefox does.
 - **Language packs are one-way.** Each language has two packs: *language → English* and *English → language*. Translating from the bar downloads only the direction it needs (e.g. German → English), so the settings page shows that language as **partly** installed, with "Only German → English installed". **Download** there adds the other direction. In the Version column, arrows mark the direction: **→ EN** is *language → English* and **EN →** is *English → language*. They're shown only when the two packs have different versions. A few languages exist in only one direction at Mozilla; these show "… only".
-- **Layout is never changed, only words.** Separator lines (runs of the same symbol), amounts (a number with a short unit), text without letters, and the spacing of plain-text tables stay exactly as they are. In plain-text emails each laid-out line is translated cell by cell, and column gaps are resized so the columns stay aligned. (Firefox's page translator has no such rules; they're needed for emails.)
+- **Layout is never changed, only words.** Separator lines (runs of the same symbol), amounts (a number with a short unit), text without letters, links that show an address (URLs, email addresses), and the spacing of plain-text tables stay exactly as they are. Only the email's content is translated, never Thunderbird's header block (Subject, From, Date, To). In plain-text emails each laid-out line is translated cell by cell, and column gaps are resized so the columns stay aligned. (Firefox's page translator has no such rules; they're needed for emails.)
 - Language pack updates: checked about 1 minute after Thunderbird starts, then every 24 hours. It only reads Mozilla's public language list, and nothing about you is sent. If an installed pack has a newer version, the bar asks after translating (**Update language pack** / **Later**), and the settings page shows **Update all**. Nothing is downloaded without asking. **Later** skips that version; a still newer one is asked about again.
 
 ## Limitations of the translation
@@ -34,6 +34,7 @@ These come from Mozilla's language detection and language packs, not from the ad
 
 - **Images and attachments.** Only the email's text is translated. There's no OCR, so text inside images (including scanned documents) stays as it is. Attachment files such as PDFs or documents aren't opened.
 - **Thread summary view.** When you click a collapsed conversation (a line with ▸), Thunderbird shows a summary of its emails instead of one email. The add-on doesn't run there, so nothing is translated. Expand the conversation and open one email to translate it. The **Translate** button does nothing there.
+- **The add-on's own wording.** The bar, its buttons and the settings page are in English, whatever language Thunderbird uses. Language names and the default "translate to" language do follow Thunderbird's language. Translating the add-on itself is a planned feature.
 
 ## Speed
 
@@ -42,6 +43,10 @@ Thunderbird doesn't give add-ons Firefox's fast built-in math for the engine, so
 - Language packs are unpacked once, when downloaded, and saved unpacked. The engine starts in about 0.25 s. A language pack is loaded into memory only while translating. They use about 2.5× the disk space of the compressed download (de→en: 37 MB).
 - Text goes to the engine in groups instead of piece by piece. The first group is small, so the top of the email appears first.
 - Long emails (over about 3,000 characters) use up to 3 engine copies in parallel, at most half the CPU cores. The extra copies stop after 1 minute idle, and the main one after 5 minutes.
+
+## Requirements
+
+Thunderbird 140 or newer. Tested on Thunderbird **140.17.0esr** and **160.0** (macOS).
 
 ## Build the .xpi
 
@@ -77,7 +82,7 @@ Security reviews and the checks behind them are listed in [Security.md](Security
 | Language packs | `firefox-settings-attachments.cdn.mozilla.net` |
 | zstd decoder | fzstd 0.1.1 (MIT) |
 
-The engine is bundled rather than downloaded, because add-ons may not download and run code. Only the language packs (data) are downloaded.
+The engine is bundled rather than downloaded, because add-ons may not download and run code. Only the language packs (data) are downloaded. Exact sources and SHA-256 hashes of the bundled files: [VENDOR.md](VENDOR.md).
 
 Only Mozilla's packs are used. LibreTranslate/Argos packs were compared: they need a second, heavier engine and bigger downloads, for only 3–4 extra languages.
 
