@@ -1,0 +1,39 @@
+{
+  "manifest_version": 2,
+  "name": "Offline Mail Translator",
+  "description": "Translate emails on your computer with Mozilla's offline translation engine. Nothing is sent online.",
+  "version": "1.0.0",
+  "author": "Offline Mail Translator contributors",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "offline-mail-translator@local",
+      "strict_min_version": "128.0"
+    }
+  },
+  "icons": {
+    "16": "icons/icon.svg",
+    "32": "icons/icon.svg",
+    "64": "icons/icon.svg"
+  },
+  "background": {
+    "page": "background/background.html"
+  },
+  "message_display_action": {
+    "default_title": "Translate this message",
+    "default_label": "Translate",
+    "default_icon": "icons/icon.svg"
+  },
+  "options_ui": {
+    "page": "options/options.html",
+    "open_in_tab": true
+  },
+  "permissions": [
+    "messagesRead",
+    "messagesModify",
+    "storage",
+    "unlimitedStorage",
+    "https://firefox.settings.services.mozilla.com/*",
+    "https://firefox-settings-attachments.cdn.mozilla.net/*"
+  ],
+  "content_security_policy": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+}

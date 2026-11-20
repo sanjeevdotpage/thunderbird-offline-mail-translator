@@ -1,0 +1,10 @@
+# macOS
+.DS_Store
+
+# Dependencies, builds and mutation-testing temp files
+node_modules/
+dist/
+.stryker-tmp/
+
+# Tests, test scripts and reports stay local.
+tests/

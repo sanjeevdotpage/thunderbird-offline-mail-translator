@@ -1,0 +1,59 @@
+# Security
+
+## Reviews done
+
+- Several security audits by AI agents, one after each major change. Every finding was fixed or consciously accepted; accepted ones are noted below.
+- Our own edge-case reviews between audits.
+- Unit tests (about 190) covering the security checks: decryption gate, HTML sanitizing, resource audit, download and hash checks, size and time limits, sender checks and log redaction. The tests are kept locally and aren't part of this repository.
+- Mutation testing of the core logic, to find code the tests don't really check.
+- End-to-end tests in an isolated Thunderbird (temporary profile, fake home folder, made-up emails). Real profiles and user data are never used.
+
+This is not a professional third-party audit.
+
+## What was checked
+
+### Email privacy
+- Email text is translated on this computer only; no email content is ever sent over the network.
+- The only network traffic is Mozilla's public language list and language-pack downloads from Mozilla's CDN. No credentials or referrer are sent, and redirects are refused.
+- The debug log works on an allowlist: known step names, numbers, language codes and fixed messages. Everything else, including email text, subjects, addresses, links and keys, becomes `[redacted]`. Known limits (from the final audit; no path from email content was found): a single short lowercase word in an ordinary field passes as a "code", and two error handlers in the email view also print the raw error to Thunderbird's Error Console (not to the add-on's log, and never saved).
+- Translated output is kept only while the email is open (up to 2 language pairs, in memory, so **Show original** ↔ **Translate** switches instantly). It's discarded when you open another email, and never written to disk; every email is translated again when it's opened.
+
+### Encrypted mail
+- Translation is gated on Thunderbird's decryption status. Errors and unknown answers block it.
+- Visible encrypted text (PGP armor), including hidden armor, blocks translation.
+- An encrypted email with no readable text is reported as not decrypted.
+- No result is delivered before the check passes, and each part is checked against the email still being shown.
+- Tested with real OpenPGP mail using throwaway keys: decryptable mail is translated, undecryptable mail is blocked.
+
+### Displaying translated text
+- Translated HTML is parsed without running anything. It may only reuse tags that exactly match tags in the original email.
+- Scripts, frames, forms, event handlers and unsafe URLs are removed.
+- No new remote resource can be added. A check after translating removes anything the original didn't reference. Thunderbird's remote-content setting still applies, and was verified with a local test server: 0 loads when blocked.
+- Hostile email CSS can't restyle, move or spoof the translate bar itself: it's a closed shadow-DOM element with forced styles and a pseudo-element guard. **It can still hide the bar** by styling the whole email (e.g. `opacity: 0` or `clip-path` on `<body>`), since the bar sits inside the email. Tested in the sandbox: the bar disappears. The **toolbar button and its badge** are outside the email, can't be hidden or faked, and always show the trusted state; clicking it still translates or switches back.
+
+### Downloads and stored data
+- Hosts are allowlisted to Mozilla's servers.
+- Downloads are size-capped while streaming, with stall and total-time limits.
+- SHA-256 is checked before unpacking and after.
+- Unpacking writes into a fixed-size buffer, so an oversized "zip bomb" can't use up memory.
+- Mozilla's language list is size-capped and each record is validated.
+- Stored language packs are checked against their SHA-256 before the engine loads them. A pack stored in any other form (only pre-1.0 development builds made those) is refused and removed, so it's downloaded again.
+- Updates are only offered for installed packs with a newer Mozilla version, and nothing is downloaded without asking.
+
+### Code and permissions
+- No remote code: the engine is bundled with pinned hashes. The CSP allows only the add-on's own scripts, plus WASM.
+- Messages are only accepted from the add-on itself. Privileged commands work only from its own pages, and the email view can change only two settings: the default target language (changed from the bar's "to" picker) and the never-translate list (the "Never translate …" button). Auto-translate, the offer bar and debug logging can only be changed on the settings page.
+- Permissions are kept to what's needed. `messagesModify` is required by Thunderbird to run a script in the message view, and is never used to change mail.
+
+### Resource limits and robustness
+- Size limits on emails, text pieces and nesting depth; very large emails are refused or translated in parts.
+- Time limits on engine start-up and on each translation; a stuck or crashed engine is stopped.
+- The number of parallel engines is capped, and idle engines shut down.
+- Switching languages waits for a running translation instead of breaking it.
+
+## Accepted trade-offs
+
+- **The translate bar can be hidden by the email.** Thunderbird has no add-on API for a bar outside the email, so it lives inside it; the toolbar badge is the trusted indicator.
+
+- **Light decryption check.** Thunderbird is asked whether an email is encrypted, without decrypting it again (re-decrypting takes ~0.4 s and freezes the window). The check relies on Thunderbird showing an encrypted email's text only after decrypting it. See [Nuances.md](Nuances.md).
+- **Update check at every start.** Mozilla's public language list is checked about a minute after Thunderbird starts, then every 24 hours. This reveals to Mozilla only that a check happened, not any email content.

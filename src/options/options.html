@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Offline Mail Translator</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <h1>Offline Mail Translator</h1>
+    <p class="lead">Emails are translated on this computer with Mozilla's translation engine. Your emails are never sent online. Language packs come from Mozilla and are stored in this add-on's data.</p>
+
+    <section>
+      <h2>Settings</h2>
+      <label class="row">Default language to translate into
+        <select id="target"></select>
+      </label>
+      <label class="row check">
+        <input type="checkbox" id="auto">
+        Translate automatically when an email is in another language
+      </label>
+      <p class="muted small indent">Starts on its own when you open an email. If a language pack is missing, it asks before downloading. The engine loads only when an email needs translating.</p>
+      <label class="row check">
+        <input type="checkbox" id="offer">
+        Otherwise, offer translation with a bar above the email
+      </label>
+    </section>
+
+    <section>
+      <h2>Never translate</h2>
+      <p class="muted small">Languages you read. Emails in these languages are left alone. The Translate button still works if you click it.</p>
+      <div id="never" class="chips"></div>
+      <div class="row">
+        <select id="neverPick" aria-label="Language to add"></select>
+        <button id="neverAdd">Add</button>
+      </div>
+    </section>
+
+    <section>
+      <div class="head">
+        <h2>Language packs</h2>
+        <span id="used" class="muted"></span>
+        <button id="refresh" class="link">Check for updates</button>
+        <button id="updateAll" class="primary" hidden>Update all</button>
+      </div>
+      <p class="muted small">Each language has two directions: into English and from English. Translating between two non-English languages goes through English, so it needs both languages.</p>
+      <p class="muted small">Updates are checked about a minute after Thunderbird starts and then every 24 hours. You're asked before anything is downloaded. <span id="lastcheck"></span></p>
+      <input id="filter" type="search" placeholder="Find a language" aria-label="Find a language">
+      <p id="status" class="status" hidden></p>
+      <ul id="list" class="list"></ul>
+    </section>
+    <section>
+      <h2>Troubleshooting</h2>
+      <p class="muted small">The log never contains email text, subjects, addresses, links or keys. It shows only steps, language codes, sizes, timings and errors.</p>
+      <label class="row check">
+        <input type="checkbox" id="debug">
+        Detailed debug logging
+      </label>
+      <div class="row">
+        <button id="selftest" class="primary">Run self-test</button>
+        <button id="copylog">Copy log</button>
+        <button id="clearlog">Clear log</button>
+        <span id="logstatus" class="muted small"></span>
+      </div>
+      <ul id="results" class="results"></ul>
+      <pre id="log" class="log" aria-label="Debug log"></pre>
+    </section>
+  </main>
+  <script src="options.js"></script>
+</body>
+</html>
