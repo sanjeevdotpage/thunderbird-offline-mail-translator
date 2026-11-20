@@ -99,15 +99,27 @@
 
   /** Up to `max` characters of the email's text, without laying out the page. */
   function sampleText(max) {
-    if (!document.body) return "";
+    const body = document.body;
+    if (!body) return "";
     const skip = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
-    const walker = document.createTreeWalker(document.body, 4 /* SHOW_TEXT */);
     let out = "";
-    while (out.length < max && walker.nextNode()) {
-      if (skip.has(walker.currentNode.parentNode?.nodeName?.toUpperCase())) continue;
-      if (walker.currentNode.parentElement?.closest(TB_HEADERS)) continue;
-      const t = walker.currentNode.data.slice(0, max + 64).trim();
-      if (t) out += (out ? " " : "") + t;
+    // Text nodes in document order (like a text-only TreeWalker); a Thunderbird
+    // header block is passed over whole instead of being checked per text node.
+    let n = body.firstChild;
+    while (n && out.length < max) {
+      let enter = true;
+      if (n.nodeType === Node.ELEMENT_NODE) {
+        if (n.matches(TB_HEADERS)) enter = false;
+      } else if (n.nodeType === Node.TEXT_NODE && !skip.has(n.parentNode?.nodeName?.toUpperCase())) {
+        const t = n.data.slice(0, max + 64).trim();
+        if (t) out += (out ? " " : "") + t;
+      }
+      if (enter && n.firstChild) {
+        n = n.firstChild;
+        continue;
+      }
+      while (n && n !== body && !n.nextSibling) n = n.parentNode;
+      n = n && n !== body ? n.nextSibling : null;
     }
     return out.slice(0, max);
   }
@@ -182,9 +194,20 @@
     return getComputedStyle(el).display === "none";
   }
 
-  function isInline(el) {
+  /** Inline, with no block element inside. `hasBlock`: elements known to contain one. */
+  function isInline(el, hasBlock) {
     if (el.tagName.toUpperCase() === "BR") return true;
-    return getComputedStyle(el).display.startsWith("inline") && !el.querySelector(BLOCK_SELECTOR);
+    return getComputedStyle(el).display.startsWith("inline") && !(hasBlock ? hasBlock.has(el) : el.querySelector(BLOCK_SELECTOR));
+  }
+
+  /** Every element that has one of `selector` inside it, found in one pass. */
+  function ancestorsOf(root, selector, keep = () => true) {
+    const marked = new Set();
+    for (const found of root.querySelectorAll(selector)) {
+      if (!keep(found)) continue;
+      for (let a = found.parentElement; a && a !== root && !marked.has(a); a = a.parentElement) marked.add(a);
+    }
+    return marked;
   }
 
   // Only text with letters is translated. Lines like "-----", "=====",
@@ -249,10 +272,29 @@
     return parts;
   }
 
-  function splitLayout(textNode, pre) {
+  // More layout cuts than this in one text node is not a real table or list;
+  // such a node is kept as one piece.
+  const MAX_LAYOUT_CUTS = 10000;
+  // One budget for the whole email, so splitting can't be multiplied over many
+  // blocks or text nodes: at most this many cuts (blank lines and layout
+  // together) and this many pieces. Past it, text stays as it is and the email
+  // is shown as partly translated.
+  const MAX_EMAIL_CUTS = 40000;
+  const MAX_EMAIL_PIECES = 20000;
+
+  function splitLayout(textNode, pre, budget) {
     const t = textNode.data;
     const ranges = rangesOf(t, SEPARATOR_ALL);
-    if (pre) ranges.push(...rangesOf(t, GAP_ALL), ...layoutLineBreaks(t));
+    if (pre) {
+      for (const r of rangesOf(t, GAP_ALL)) ranges.push(r);
+      for (const r of layoutLineBreaks(t)) ranges.push(r);
+    }
+    if (ranges.length > MAX_LAYOUT_CUTS || ranges.length > budget.cuts) {
+      dlog("layout-cuts-limited", { cuts: ranges.length }, "warn");
+      budget.limited = true;
+      return [textNode];
+    }
+    budget.cuts -= ranges.length;
     return ranges.length ? cutOut(textNode, ranges) : [textNode];
   }
 
@@ -263,6 +305,16 @@
   const isAddressLink = (el) =>
     el.localName === "a" && (/\bmoz-txt-link-/.test(el.getAttribute("class") || "") || ADDRESS_TEXT.test((el.textContent || "").trim().replace(/^"(.*)"$/, "$1")));
 
+  // Inline elements that must reach the screen exactly as they are: links that
+  // show an address, Thunderbird's header blocks, text marked "don't translate",
+  // code and form fields. They're never sent to the engine; an inline element
+  // that contains one is split around it.
+  const KEEP_INLINE_TAGS = new Set(["CODE", "KBD", "SAMP", "VAR", "TEXTAREA", "SELECT", "OPTION", "BUTTON", "INPUT", "SCRIPT", "STYLE", "TEMPLATE"]);
+  const PROTECTED_SELECTOR = `a, ${TB_HEADERS}, [translate="no"], .notranslate, code, kbd, samp, var, textarea, select, option, button, input, script, style, template`;
+  const isProtected = (el) =>
+    isAddressLink(el) || el.matches(TB_HEADERS) || el.getAttribute("translate") === "no" ||
+    el.classList.contains("notranslate") || KEEP_INLINE_TAGS.has(el.tagName.toUpperCase());
+
   /** An inline element that is only a separator, like <span>-----</span>. */
   const isSeparatorElement = (el) => {
     const t = el.textContent || "";
@@ -272,15 +324,21 @@
   const isPre = (el) => getComputedStyle(el).whiteSpace?.startsWith("pre");
 
   /** Splits text nodes of preformatted (plain-text) mail at blank lines. */
-  function splitAtBlankLines(textNode) {
+  function splitAtBlankLines(textNode, budget) {
     const parts = [];
     let node = textNode;
     for (;;) {
+      if (budget.cuts <= 0) {
+        budget.limited = true;
+        parts.push(node);
+        break;
+      }
       const m = /\n[ \t]*\n\s*/.exec(node.data);
       if (!m || m.index === 0 && m[0].length === node.data.length) {
         parts.push(node);
         break;
       }
+      budget.cuts--;
       if (m.index > 0) {
         const rest = node.splitText(m.index);
         parts.push(node);
@@ -297,9 +355,20 @@
   /** Returns elements whose innerHTML is one unit to translate. */
   function collectUnits(root) {
     const units = [];
-    const stats = { deepSkipped: 0, bigSkipped: 0 };
+    const stats = { deepSkipped: 0, bigSkipped: 0, budgetSkipped: 0 };
+    const budget = { cuts: MAX_EMAIL_CUTS, limited: false };
+    // Found once for the whole email, not again for every element.
+    const protectedCache = new Map();
+    const prot = (el) => {
+      let v = protectedCache.get(el);
+      if (v === undefined) protectedCache.set(el, (v = isProtected(el)));
+      return v;
+    };
+    const hasProtected = ancestorsOf(root, PROTECTED_SELECTOR, prot);
+    const hasBlock = ancestorsOf(root, BLOCK_SELECTOR);
     const walk = (el, depth) => {
-      if (el !== root && isSkipped(el)) return;
+      // Protected parts are never sent, whatever their layout (inline or block).
+      if (el !== root && (isSkipped(el) || prot(el))) return;
       if (depth > MAX_DEPTH) {
         stats.deepSkipped++;
         return;
@@ -307,12 +376,14 @@
       const pre = isPre(el);
       let children = [...el.childNodes];
       if (pre) {
-        children = children.flatMap((c) => (c.nodeType === Node.TEXT_NODE ? splitAtBlankLines(c) : [c]));
+        children = children.flatMap((c) => (c.nodeType === Node.TEXT_NODE ? splitAtBlankLines(c, budget) : [c]));
       }
-      children = children.flatMap((c) => (c?.nodeType === Node.TEXT_NODE ? splitLayout(c, pre) : [c]));
+      children = children.flatMap((c) => (c?.nodeType === Node.TEXT_NODE ? splitLayout(c, pre, budget) : [c]));
       let run = [];
       const flush = () => {
-        if (hasText(run)) {
+        if (hasText(run) && units.length >= MAX_EMAIL_PIECES) {
+          stats.budgetSkipped++; // left untranslated
+        } else if (hasText(run)) {
           if (run.length === children.length && el !== root && !pre) {
             units.push(el);
           } else {
@@ -333,9 +404,16 @@
         } else if (child.nodeType === Node.ELEMENT_NODE) {
           if (child === host) {
             flush();
-          } else if (isInline(child) && (isSeparatorElement(child) || isAddressLink(child))) {
+          } else if (prot(child)) {
             flush(); // left untranslated
-          } else if (isInline(child)) {
+          } else if (hasProtected.has(child)) {
+            // Walked into before reading its whole text: it holds a protected part,
+            // so it isn't a plain separator line either.
+            flush(); // translated around the protected part
+            walk(child, depth + 1);
+          } else if (isInline(child, hasBlock) && isSeparatorElement(child)) {
+            flush(); // left untranslated
+          } else if (isInline(child, hasBlock)) {
             run.push(child);
           } else {
             flush();
@@ -346,13 +424,22 @@
       flush();
     };
     walk(root, 0);
-    const kept = units.filter((u) => {
-      if (u.innerHTML.length <= MAX_UNIT_CHARS) return true;
-      stats.bigSkipped++;
-      return false;
-    });
-    if (stats.deepSkipped || stats.bigSkipped) dlog("units-limited", stats, "warn");
-    return kept;
+    // Each piece's HTML size is measured once, here, and reused later.
+    const kept = [];
+    const lens = [];
+    for (const u of units) {
+      const len = u.innerHTML.length;
+      if (len > MAX_UNIT_CHARS) {
+        stats.bigSkipped++;
+        continue;
+      }
+      kept.push(u);
+      lens.push(len);
+    }
+    if (stats.deepSkipped || stats.bigSkipped || stats.budgetSkipped || budget.limited) {
+      dlog("units-limited", { ...stats, cutsLimited: budget.limited }, "warn");
+    }
+    return { units: kept, lens, skipped: stats.deepSkipped + stats.bigSkipped + stats.budgetSkipped };
   }
 
   /** Tag + attributes, used to check that the engine only reuses tags from the original. */
@@ -362,10 +449,6 @@
     return JSON.stringify([el.tagName, attrs]);
   }
 
-  /** Signatures of every element inside a unit, taken before translating. */
-  function sourceSignatures(unit) {
-    return new Set([...unit.querySelectorAll("*")].map(signature));
-  }
 
   /**
    * Parses translated HTML without running anything. Every element must be an
@@ -373,19 +456,23 @@
    * anything else is unwrapped to plain text. Scripts, event handlers and
    * javascript: links are always removed.
    */
-  function sanitize(html, allowed, resources) {
+  function sanitize(html, allowed, resources, maxElements = Infinity) {
     // Parsed in a separate, inert document (nothing in it runs or loads), the
     // same way Thunderbird parses the email itself.
     const parsed = new DOMParser().parseFromString(`<!doctype html><html><body>${html}</body></html>`, "text/html").body;
     let unwrapped = 0;
-    for (const el of [...parsed.querySelectorAll("*")]) {
+    // The engine only moves the original's tags; far more elements means broken output.
+    const elements = [...parsed.querySelectorAll("*")];
+    if (elements.length > maxElements) throw new Error("too many elements in the translation");
+    for (const el of elements) {
       const tag = el.tagName.toUpperCase();
       if (["SCRIPT", "IFRAME", "OBJECT", "EMBED", "LINK", "META", "BASE", "FORM", "STYLE", "TEMPLATE"].includes(tag)) {
         el.remove();
         continue;
       }
       if (!allowed.has(signature(el))) {
-        el.replaceWith(...el.childNodes);
+        while (el.firstChild) el.parentNode.insertBefore(el.firstChild, el);
+        el.remove();
         unwrapped++;
         continue;
       }
@@ -404,8 +491,26 @@
     }
     if (unwrapped) dlog("sanitize-unwrapped", { count: unwrapped }, "warn");
     const out = document.createDocumentFragment();
-    out.append(...parsed.childNodes);
+    while (parsed.firstChild) out.appendChild(parsed.firstChild);
     return out;
+  }
+
+  /**
+   * The cleaned translation for one piece, or null to keep the original text:
+   * output far longer than its source, or with far more elements, means a broken
+   * engine, and a piece that can't be cleaned is never shown.
+   */
+  function translatedFragment(html, allowed, sourceLen, sourceElements) {
+    if (typeof html !== "string" || html.length > sourceLen * 4 + 2000) {
+      dlog("unit-output-rejected", { cause: "too-large" }, "warn");
+      return null;
+    }
+    try {
+      return sanitize(html, allowed, originalResources, sourceElements * 2 + 20);
+    } catch (error) {
+      dlog("unit-output-rejected", { cause: /too many elements/.test(error.message) ? "too-many-elements" : "sanitize-failed" }, "warn");
+      return null;
+    }
   }
 
   /** Everything in the message that can load something, as "attr:value" strings. */
@@ -656,6 +761,10 @@
 
   let units = [];
   let unitSigs = [];
+  let unitLens = []; // HTML size of each piece, measured once
+  let unitCounts = []; // number of elements in each piece, counted once
+  let refusedUnits = 0; // pieces whose engine output was refused (original text kept)
+  let skippedParts = 0; // text left out when preparing (too large, too deep, over the budget)
   let batchStart = 0;
   let batchEnd = 0;
   let originalResources = null;
@@ -700,8 +809,11 @@
         const el = units[i];
         if (i === batchStart) mark("firstText");
         if (el?.isConnected && i < batchEnd) {
-          el.replaceChildren(sanitize(m.html, unitSigs[i], originalResources));
-          keepColumn(i);
+          const fragment = translatedFragment(m.html, unitSigs[i], unitLens[i], unitCounts[i]);
+          if (fragment) {
+            el.replaceChildren(fragment);
+            keepColumn(i);
+          } else refusedUnits++;
         } else dlog("unit-target-gone", { i }, "warn");
         render({
           msg: `Translating… ${i + 1} of ${units.length}`,
@@ -711,7 +823,7 @@
         return;
       }
       case "done":
-        if (!units.length) return failed("There is no text to translate in this message.");
+        if (!units.length) return failed(skippedParts ? "This email is too large to translate." : "There is no text to translate in this message.");
         mark("done");
         {
           const { t0, ...steps } = times;
@@ -721,6 +833,11 @@
         port = null;
         auditResources(originalResources);
         if (batchEnd < units.length) return showPartial(from, to);
+        if (refusedUnits || skippedParts) {
+          // Not cached: part of the email is still in the original language.
+          dlog("result-partial", { refused: refusedUnits, skipped: skippedParts });
+          return showTranslated(from, to, untranslatedNote(), "partial");
+        }
         if (translatedCache.size >= MAX_CACHED) translatedCache.delete(translatedCache.keys().next().value);
         translatedCache.set(`${from}>${to}`, snapshot());
         showTranslated(from, to);
@@ -758,10 +875,23 @@
     restore(original);
     if (tooLarge()) return failed("This email is too large to translate.");
     originalResources = resourceSet(document.body);
-    units = collectUnits(document.body);
-    unitSigs = units.map(sourceSignatures);
-    unitColumns = units.map(columnOf);
-    dlog("units", { count: units.length, chars: units.reduce((n, u) => n + u.innerHTML.length, 0) });
+    refusedUnits = 0;
+    try {
+      ({ units, lens: unitLens, skipped: skippedParts } = collectUnits(document.body));
+      unitSigs = [];
+      unitCounts = [];
+      for (const u of units) {
+        const els = u.querySelectorAll("*");
+        unitCounts.push(els.length);
+        unitSigs.push(new Set([...els].map(signature)));
+      }
+      unitColumns = units.map(columnOf);
+    } catch (error) {
+      dlog("prepare-failed", { error: error.message }, "error");
+      units = [];
+      return failed("This email couldn't be prepared for translation.");
+    }
+    dlog("units", { count: units.length, chars: unitLens.reduce((n, len) => n + len, 0) });
     // Even with no text, the background answers: an encrypted email is reported as such.
     batchEnd = 0;
     sendBatch(from, to);
@@ -773,8 +903,8 @@
     let chars = 0;
     let end = batchStart;
     while (end < units.length && end - batchStart < BATCH_UNITS &&
-      (end === batchStart || chars + units[end].innerHTML.length <= BATCH_CHARS)) {
-      chars += units[end].innerHTML.length;
+      (end === batchStart || chars + unitLens[end] <= BATCH_CHARS)) {
+      chars += unitLens[end];
       end++;
     }
     batchEnd = end;
@@ -785,13 +915,20 @@
     port?.postMessage({ cmd: "translate", from, to, units: units.slice(batchStart, batchEnd).map((u) => u.innerHTML) });
   }
 
+  /** Says how much of the email stayed in the original language. */
+  function untranslatedNote() {
+    const n = refusedUnits + skippedParts;
+    return `${n === 1 ? "One part" : `${n} parts`} couldn't be translated and ${n === 1 ? "is" : "are"} shown in the original language.`;
+  }
+
   /** A long email: the first parts are translated, more on request. */
   function showPartial(from, to) {
     showing = "translated";
     report("partial", from, to);
     const done = Math.round((batchEnd / units.length) * 100);
+    const refused = refusedUnits || skippedParts ? ` ${untranslatedNote()}` : "";
     render({
-      msg: `Long email: translated the first ${done}%.`,
+      msg: `Long email: translated the first ${done}%.${refused}`,
       go: ["Translate more", () => continueTranslating(from, to)],
       alt: ["Show original", showOriginal],
     });
@@ -832,9 +969,12 @@
     return dirs.filter((d) => d?.installed && d.updateAvailable && dismissedUpdates[d.key] !== d.availableVersion);
   }
 
-  function showTranslated(from, to, note = "") {
+  let shownResult = null; // the translation on screen: { from, to, note, state }
+
+  function showTranslated(from, to, note = "", state = "translated") {
     showing = "translated";
-    report("translated", from, to);
+    shownResult = { from, to, note, state };
+    report(state, from, to);
     const updates = note ? [] : updatesFor(from, to);
     const keys = updates.map((d) => d.key);
     const base = `Translated from ${langName(from)} to ${langName(to)} on this computer.`;
@@ -855,6 +995,7 @@
   }
 
   async function updatePacks(from, to, keys) {
+    const startedFrom = shownResult;
     dlog("update-start", { keys });
     render({ msg: "Updating the language pack from Mozilla…" });
     let note;
@@ -868,10 +1009,17 @@
       dlog("update-failed", { error: error.message }, "warn");
       note = "Couldn't update the language pack. Try again later.";
     }
-    if (showing === "translated") showTranslated(from, to, note);
+    // Only if the same translation is still on screen; its full or partial status is kept.
+    if (showing !== "translated" || !startedFrom || shownResult !== startedFrom) {
+      dlog("update-result-ignored", {});
+      return;
+    }
+    const keep = startedFrom.state === "partial" && startedFrom.note ? `${startedFrom.note} ` : "";
+    showTranslated(startedFrom.from, startedFrom.to, keep + note, startedFrom.state);
   }
 
   function showOriginal() {
+    shownResult = null;
     cancel();
     if (original) restore(original);
     showing = "original";

@@ -182,7 +182,11 @@ function start(directionKeys, { helper = false } = {}) {
     if (!p) return;
     clearTimeout(p.timer);
     engine.pending.delete(data.id);
-    if (data.type === "result" && Array.isArray(data.texts) && data.texts.length === p.count && data.texts.every((x) => typeof x === "string")) {
+    const wellFormed = data.type === "result" && Array.isArray(data.texts) && data.texts.length === p.count && data.texts.every((x) => typeof x === "string");
+    if (wellFormed && data.texts.some((x, i) => x.length > maxOutputChars(p.inLens[i]))) {
+      logError("engine", "translate-error", { id: data.id, message: "output too large" });
+      p.reject(new Error("The translation engine returned too much text."));
+    } else if (wellFormed) {
       log("engine", "translated", { id: data.id, pieces: p.count, outChars: data.texts.reduce((n, x) => n + x.length, 0), ms: data.ms });
       p.resolve(data.texts);
     } else {
@@ -201,6 +205,12 @@ function start(directionKeys, { helper = false } = {}) {
   return engine;
 }
 
+/**
+ * The most characters a translation of `chars` characters may have. Real
+ * translations stay far below it; more means a broken engine.
+ */
+export const maxOutputChars = (chars) => chars * 4 + 2000;
+
 function send(engine, texts, html) {
   const id = nextId++;
   const chars = texts.reduce((n, x) => n + x.length, 0);
@@ -210,7 +220,7 @@ function send(engine, texts, html) {
       logError("engine", "translate-timeout", { id, inChars: chars });
       if (isLive(engine)) stop("timeout");
     }, translateTimeoutMs(chars));
-    engine.pending.set(id, { resolve, reject, timer, count: texts.length });
+    engine.pending.set(id, { resolve, reject, timer, count: texts.length, inLens: texts.map((t) => t.length) });
     clearTimeout(engine.idleTimer);
     engine.worker.postMessage({ type: "translate", id, texts, html });
   });

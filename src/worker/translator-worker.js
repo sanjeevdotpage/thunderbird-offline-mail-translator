@@ -111,6 +111,8 @@ self.onmessage = async ({ data }) => {
       if (!engine) throw new Error("Engine is not ready.");
       if (!Array.isArray(data.texts) || data.texts.some((x) => typeof x !== "string")) throw new Error("bad request");
       const texts = engine.translateMany(data.texts, data.html);
+      // Same limit as the background (engines.js maxOutputChars): more means a broken engine.
+      if (texts.some((x, i) => typeof x !== "string" || x.length > data.texts[i].length * 4 + 2000)) throw new Error("output too large");
       postMessage({ type: "result", id: data.id, texts, ms: Math.round(performance.now() - t0) });
     } catch (error) {
       postMessage({ type: "error", id: data.id, message: errorMessage(error) });

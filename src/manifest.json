@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "name": "Offline Mail Translator",
   "description": "Translate emails on your computer with Mozilla's offline translation engine. Nothing is sent online.",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "Offline Mail Translator contributors",
   "homepage_url": "https://github.com/sanjeevdotpage/thunderbird-offline-mail-translator",
   "browser_specific_settings": {
