@@ -254,7 +254,10 @@ function handlePort(port) {
           await gate;
           // An encrypted email without readable text wasn't decrypted.
           if ((await checked.check).status === "skipped") throw new Blocked("encrypted");
-          throw new Error("There is no text to translate in this message.");
+          // The message view knows why there's no text (none, too large, marked).
+          log("session", "no-text", { sid });
+          send({ cmd: "done" });
+          return;
         }
         log("session", "translate", { sid, keys: approved.keys, units: units.length, chars });
         send({ cmd: "loading" });

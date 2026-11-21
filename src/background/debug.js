@@ -57,6 +57,7 @@ const KNOWN_TEXT = [
   /^The translation engine returned too much text\.$/,
   /^output too large$/,
   /^This email couldn't be prepared for translation\.$/,
+  /^This email is marked not to be translated\.$/,
   // Why the bar or auto-translate didn't start (message view).
   /^(offer and auto-translate are off|language not detected|already in target language|language is on the never-translate list|encrypted text visible|no pack exists for (detected|target) language|offer setting is off|language detection not confident|too little text)$/,
 ];

@@ -186,10 +186,13 @@
 
   // ---------- finding text to translate ----------
 
+  /** Marked "don't translate": translate="no" (any letter case, as in HTML) or class notranslate. */
+  const isNoTranslate = (el) => (el.getAttribute("translate") || "").toLowerCase() === "no" || el.classList.contains("notranslate");
+
   function isSkipped(el) {
     if (el === host) return true;
     if (SKIP_TAGS.has(el.tagName.toUpperCase())) return true;
-    if (el.getAttribute("translate") === "no" || el.classList.contains("notranslate")) return true;
+    if (isNoTranslate(el)) return true;
     if (el.matches(TB_HEADERS)) return true;
     return getComputedStyle(el).display === "none";
   }
@@ -282,6 +285,13 @@
   const MAX_EMAIL_CUTS = 40000;
   const MAX_EMAIL_PIECES = 20000;
 
+  /** Text past the budget: stays as it is, untranslated (null = a break), and is counted. */
+  function leaveOut(textNode, budget) {
+    budget.limited = true;
+    if (hasText([textNode])) budget.skipped++;
+    return null;
+  }
+
   function splitLayout(textNode, pre, budget) {
     const t = textNode.data;
     const ranges = rangesOf(t, SEPARATOR_ALL);
@@ -290,9 +300,10 @@
       for (const r of layoutLineBreaks(t)) ranges.push(r);
     }
     if (ranges.length > MAX_LAYOUT_CUTS || ranges.length > budget.cuts) {
+      // Sent whole, the engine could change the layout it holds: left as it is
+      // (a break, so it joins no piece) and counted as untranslated.
       dlog("layout-cuts-limited", { cuts: ranges.length }, "warn");
-      budget.limited = true;
-      return [textNode];
+      return [leaveOut(textNode, budget)];
     }
     budget.cuts -= ranges.length;
     return ranges.length ? cutOut(textNode, ranges) : [textNode];
@@ -310,10 +321,9 @@
   // code and form fields. They're never sent to the engine; an inline element
   // that contains one is split around it.
   const KEEP_INLINE_TAGS = new Set(["CODE", "KBD", "SAMP", "VAR", "TEXTAREA", "SELECT", "OPTION", "BUTTON", "INPUT", "SCRIPT", "STYLE", "TEMPLATE"]);
-  const PROTECTED_SELECTOR = `a, ${TB_HEADERS}, [translate="no"], .notranslate, code, kbd, samp, var, textarea, select, option, button, input, script, style, template`;
+  const PROTECTED_SELECTOR = `a, ${TB_HEADERS}, [translate], .notranslate, code, kbd, samp, var, textarea, select, option, button, input, script, style, template`;
   const isProtected = (el) =>
-    isAddressLink(el) || el.matches(TB_HEADERS) || el.getAttribute("translate") === "no" ||
-    el.classList.contains("notranslate") || KEEP_INLINE_TAGS.has(el.tagName.toUpperCase());
+    isAddressLink(el) || el.matches(TB_HEADERS) || isNoTranslate(el) || KEEP_INLINE_TAGS.has(el.tagName.toUpperCase());
 
   /** An inline element that is only a separator, like <span>-----</span>. */
   const isSeparatorElement = (el) => {
@@ -328,14 +338,13 @@
     const parts = [];
     let node = textNode;
     for (;;) {
-      if (budget.cuts <= 0) {
-        budget.limited = true;
-        parts.push(node);
-        break;
-      }
       const m = /\n[ \t]*\n\s*/.exec(node.data);
       if (!m || m.index === 0 && m[0].length === node.data.length) {
         parts.push(node);
+        break;
+      }
+      if (budget.cuts <= 0) {
+        parts.push(leaveOut(node, budget)); // the rest keeps its paragraphs, untranslated
         break;
       }
       budget.cuts--;
@@ -356,7 +365,11 @@
   function collectUnits(root) {
     const units = [];
     const stats = { deepSkipped: 0, bigSkipped: 0, budgetSkipped: 0 };
-    const budget = { cuts: MAX_EMAIL_CUTS, limited: false };
+    const budget = { cuts: MAX_EMAIL_CUTS, limited: false, skipped: 0 };
+    // The whole email marked "don't translate" (on its body or html element).
+    for (let a = root; a; a = a.parentElement) {
+      if (isNoTranslate(a)) return { units: [], lens: [], skipped: 0, marked: true };
+    }
     // Found once for the whole email, not again for every element.
     const protectedCache = new Map();
     const prot = (el) => {
@@ -366,6 +379,15 @@
     };
     const hasProtected = ancestorsOf(root, PROTECTED_SELECTOR, prot);
     const hasBlock = ancestorsOf(root, BLOCK_SELECTOR);
+    // Elements with something nested deeper than MAX_DEPTH inside: walked into
+    // (not sent whole), so the deep part is left out the same way for inline
+    // and block layout.
+    const depthOf = new Map();
+    const hasDeep = ancestorsOf(root, "*", (el) => {
+      const d = (el.parentElement === root ? 0 : depthOf.get(el.parentElement) ?? 0) + 1;
+      depthOf.set(el, d);
+      return d > MAX_DEPTH;
+    });
     const walk = (el, depth) => {
       // Protected parts are never sent, whatever their layout (inline or block).
       if (el !== root && (isSkipped(el) || prot(el))) return;
@@ -406,6 +428,9 @@
             flush();
           } else if (prot(child)) {
             flush(); // left untranslated
+          } else if (depth + 1 > MAX_DEPTH || hasDeep.has(child)) {
+            flush();
+            walk(child, depth + 1); // counted as too deep where the limit is passed
           } else if (hasProtected.has(child)) {
             // Walked into before reading its whole text: it holds a protected part,
             // so it isn't a plain separator line either.
@@ -437,9 +462,9 @@
       lens.push(len);
     }
     if (stats.deepSkipped || stats.bigSkipped || stats.budgetSkipped || budget.limited) {
-      dlog("units-limited", { ...stats, cutsLimited: budget.limited }, "warn");
+      dlog("units-limited", { ...stats, cutsLimited: budget.limited, cutsSkipped: budget.skipped }, "warn");
     }
-    return { units: kept, lens, skipped: stats.deepSkipped + stats.bigSkipped + stats.budgetSkipped };
+    return { units: kept, lens, skipped: stats.deepSkipped + stats.bigSkipped + stats.budgetSkipped + budget.skipped };
   }
 
   /** Tag + attributes, used to check that the engine only reuses tags from the original. */
@@ -765,6 +790,7 @@
   let unitCounts = []; // number of elements in each piece, counted once
   let refusedUnits = 0; // pieces whose engine output was refused (original text kept)
   let skippedParts = 0; // text left out when preparing (too large, too deep, over the budget)
+  let markedNoTranslate = false; // the whole email is marked "don't translate"
   let batchStart = 0;
   let batchEnd = 0;
   let originalResources = null;
@@ -823,7 +849,10 @@
         return;
       }
       case "done":
-        if (!units.length) return failed(skippedParts ? "This email is too large to translate." : "There is no text to translate in this message.");
+        if (!units.length) {
+          return failed(markedNoTranslate ? "This email is marked not to be translated."
+            : skippedParts ? "This email is too large to translate." : "There is no text to translate in this message.");
+        }
         mark("done");
         {
           const { t0, ...steps } = times;
@@ -877,7 +906,9 @@
     originalResources = resourceSet(document.body);
     refusedUnits = 0;
     try {
-      ({ units, lens: unitLens, skipped: skippedParts } = collectUnits(document.body));
+      let marked;
+      ({ units, lens: unitLens, skipped: skippedParts, marked } = collectUnits(document.body));
+      markedNoTranslate = !!marked;
       unitSigs = [];
       unitCounts = [];
       for (const u of units) {
