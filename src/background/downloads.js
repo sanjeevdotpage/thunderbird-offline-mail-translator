@@ -50,6 +50,7 @@ async function fetchBounded(url, expectedBytes, onBytes) {
     clearTimeout(stall);
     stall = setTimeout(stop, STALL_MS);
   };
+  let complete = false;
   try {
     const res = await Promise.race([
       fetch(url, { credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal: abort.signal }),
@@ -75,6 +76,7 @@ async function fetchBounded(url, expectedBytes, onBytes) {
       onBytes(value.byteLength);
     }
     if (length !== expectedBytes) throw new Error("Download failed (HTTP 206).");
+    complete = true;
     return out.buffer;
   } catch (error) {
     if (timedOut) throw new Error("Download timed out.");
@@ -82,6 +84,11 @@ async function fetchBounded(url, expectedBytes, onBytes) {
   } finally {
     clearTimeout(deadline);
     clearTimeout(stall);
+    // On any failure the network request is stopped too, not left running.
+    if (!complete) {
+      abort.abort();
+      reader?.cancel().catch(() => {});
+    }
   }
 }
 
@@ -104,8 +111,11 @@ function verifyInWorker(zst, expectedSize) {
   }).finally(() => worker.terminate());
 }
 
+const isSize = (n, max) => Number.isInteger(n) && n > 0 && n <= max;
+
 async function downloadFile(file, onBytes) {
-  if (file.size > LIMITS.fileBytes || file.decompressedSize > LIMITS.unpackedBytes) {
+  // Checked again here, right before memory is reserved for it.
+  if (!isSize(file.size, LIMITS.fileBytes) || !isSize(file.decompressedSize, LIMITS.unpackedBytes)) {
     throw new Error(`Language pack ${file.name} is too large.`);
   }
   const t0 = performance.now();
@@ -136,7 +146,14 @@ async function doDownload(pack, entry) {
   for (const file of pack.files) {
     await downloadFile(file, (n) => {
       entry.loaded += n;
-      for (const l of entry.listeners) l(entry.loaded, entry.total);
+      // One listener failing (e.g. a closed page) never stops the shared download.
+    for (const l of entry.listeners) {
+      try {
+        l(entry.loaded, entry.total);
+      } catch (error) {
+        logWarn("download", "progress-listener-failed", { error });
+      }
+    }
     });
   }
   await store.putPack({

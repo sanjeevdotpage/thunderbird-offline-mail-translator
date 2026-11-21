@@ -39,20 +39,23 @@ This is not a professional third-party audit.
 - Downloads are size-capped while streaming, with stall and total-time limits.
 - SHA-256 is checked before unpacking and after.
 - Unpacking writes into a fixed-size buffer, so an oversized "zip bomb" can't use up memory.
-- Mozilla's language list is size-capped and each record is validated.
+- Mozilla's language list is size-capped and each record is validated (types, sizes, hashes, addresses). The stored copy is checked again each time it's read, and fetched again if anything is off.
+- A download shared by the settings page and an email keeps going if one of them closes; a failed download stops its network request.
 - Stored language packs are checked against their SHA-256 before the engine loads them. A pack stored in any other form (only pre-1.0 development builds made those) is refused and removed, so it's downloaded again.
 - Updates are only offered for installed packs with a newer Mozilla version, and nothing is downloaded without asking.
 
 ### Code and permissions
 - No remote code: the engine is bundled with pinned hashes. The CSP allows only the add-on's own scripts, plus WASM.
-- Messages are only accepted from the add-on itself. Privileged commands work only from its own pages, and the email view can change only two settings: the default target language (changed from the bar's "to" picker) and the never-translate list (the "Never translate …" button). Auto-translate, the offer bar and debug logging can only be changed on the settings page.
+- Messages are only accepted from the add-on itself, and every value is type-checked (a language code must be a string, a piece number a valid index). Privileged commands work only from its own pages, and the email view can change only two settings: the default target language (changed from the bar's "to" picker) and the never-translate list (the "Never translate …" button, which can only add a language). Settings changes are applied one at a time, so two made at once never undo each other. Auto-translate, the offer bar and debug logging can only be changed on the settings page.
 - Permissions are kept to what's needed. `messagesModify` is required by Thunderbird to run a script in the message view, and is never used to change mail.
 
 ### Resource limits and robustness
 - Size limits on emails, text pieces and nesting depth; very large emails are refused or translated in parts.
+- Checks on email text take time proportional to its length: no pattern can backtrack (a crafted 200,000-character link text took 70 s with the earlier address check, now a few ms).
 - Time limits on engine start-up and on each translation; a stuck or crashed engine is stopped.
 - The number of parallel engines is capped, and idle engines shut down.
-- Switching languages waits for a running translation instead of breaking it.
+- Switching languages waits for a running translation instead of breaking it, also when several emails ask for different languages at once.
+- Cancelling or closing the bar while translating resets the toolbar badge.
 
 ## Accepted trade-offs
 

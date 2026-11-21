@@ -6,7 +6,7 @@
 "use strict";
 
 (() => {
-  if (window.__omtLoaded) return;
+  if (window.__omtLoaded === true) return; // only our own flag, not a named element or frame
   window.__omtLoaded = true;
 
   const PIVOT = "en";
@@ -312,9 +312,17 @@
   // A link whose text is an address (Thunderbird's own links in plain text, or a
   // URL / email address as link text) is kept exactly as shown: if the engine
   // changed that text, the link would show a different address than it opens.
-  const ADDRESS_TEXT = /^(?:[a-z][a-z0-9+.-]*:\S+|www\.\S+|[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+)$/i;
+  // Every check runs in time proportional to the text (link text comes from the
+  // email, and a pattern that backtracks could freeze the message view).
+  const URL_TEXT = /^(?:[a-z][a-z0-9+.-]*:\S+|www\.\S+)$/i;
+  const EMAIL_TEXT = /^[^\s@<>]+@([^\s@<>]+)$/;
+  const isAddressText = (t) => {
+    if (URL_TEXT.test(t)) return true;
+    const domain = EMAIL_TEXT.exec(t)?.[1];
+    return !!domain && domain.slice(1, -1).includes("."); // a dot inside the domain part
+  };
   const isAddressLink = (el) =>
-    el.localName === "a" && (/\bmoz-txt-link-/.test(el.getAttribute("class") || "") || ADDRESS_TEXT.test((el.textContent || "").trim().replace(/^"(.*)"$/, "$1")));
+    el.localName === "a" && (/\bmoz-txt-link-/.test(el.getAttribute("class") || "") || isAddressText((el.textContent || "").trim().replace(/^"(.*)"$/, "$1")));
 
   // Inline elements that must reach the screen exactly as they are: links that
   // show an address, Thunderbird's header blocks, text marked "don't translate",
@@ -731,6 +739,7 @@
     if (showing === "translating" && original) {
       restore(original);
       showing = "original";
+      report("original"); // the toolbar shows the real state
     }
   }
 
@@ -831,7 +840,7 @@
         render({ msg: "Translating…", progress: 0, alt: ["Cancel", () => { cancel(); offer(); }] });
         return;
       case "unit": {
-        const i = batchStart + m.i;
+        const i = Number.isInteger(m.i) && m.i >= 0 ? batchStart + m.i : -1;
         const el = units[i];
         if (i === batchStart) mark("firstText");
         if (el?.isConnected && i < batchEnd) {

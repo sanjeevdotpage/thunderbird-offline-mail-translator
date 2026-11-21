@@ -31,14 +31,26 @@ async function getSettings() {
   return { ...DEFAULT_SETTINGS, ...settings };
 }
 
-async function setSettings(changes) {
-  const settings = { ...(await getSettings()), ...changes };
-  await browser.storage.local.set({ settings });
-  if ("debug" in changes) {
-    setDebugEnabled(settings.debug);
-    log("background", "debug-logging", { on: settings.debug }, "warn");
-  }
-  return settings;
+// Changes are applied one at a time, each to the latest stored settings, so
+// two changes made at once (settings page and an email) never undo each other.
+let settingsQueue = Promise.resolve();
+
+function setSettings(changes, { addNever = false } = {}) {
+  const run = settingsQueue.then(async () => {
+    const current = await getSettings();
+    const next = { ...changes };
+    // The message view only adds languages to the never-translate list.
+    if (addNever && next.neverLangs) next.neverLangs = [...new Set([...(current.neverLangs || []), ...next.neverLangs])].slice(0, 200);
+    const settings = { ...current, ...next };
+    await browser.storage.local.set({ settings });
+    if ("debug" in next) {
+      setDebugEnabled(settings.debug);
+      log("background", "debug-logging", { on: settings.debug }, "warn");
+    }
+    return settings;
+  });
+  settingsQueue = run.catch(() => {});
+  return run;
 }
 
 // ---------- Language list (for the banner and the options page) ----------
@@ -148,6 +160,8 @@ const CHUNK_CHARS = 4000;
 // Extra workers start only when this much text is left (about a second of work).
 const HELPER_MIN_CHARS = 3000;
 const LANG = /^[a-z]{2,3}(-[A-Z][a-z]{3})?$/;
+// A language code: a string in that form (a regex alone would accept ["de"]).
+const isLang = (v) => typeof v === "string" && LANG.test(v);
 
 async function packStatus(from, to) {
   const keys = directionsFor(from, to);
@@ -183,7 +197,12 @@ function handlePort(port) {
     log("session", "closed", { sid });
   });
   const send = (msg) => {
-    if (!cancelled) port.postMessage(msg);
+    if (cancelled) return;
+    try {
+      port.postMessage(msg);
+    } catch {
+      cancelled = true; // the message view is gone
+    }
   };
 
   // Only Thunderbird's message view (a tab with a content script) may connect.
@@ -198,7 +217,7 @@ function handlePort(port) {
       if (msg?.cmd === "prepare") {
         approved = null;
         dropWarm();
-        if (!LANG.test(msg.from) || !LANG.test(msg.to)) throw new Error("Pick two different languages.");
+        if (!isLang(msg.from) || !isLang(msg.to)) throw new Error("Pick two different languages.");
         log("session", "prepare", { sid, from: msg.from, to: msg.to });
         // The decryption check (slow for encrypted mail) runs alongside everything else.
         const messageId = await displayedMessageId(tabId);
@@ -506,8 +525,8 @@ const STATES = new Set(["original", "translating", "partial", "translated", "enc
 async function showStateOnToolbar(tabId, msg) {
   if (tabId == null || !STATES.has(msg?.state)) return false;
   const ui = browser.i18n.getUILanguage();
-  const from = LANG.test(msg.from) ? languageName(msg.from, ui) : null;
-  const to = LANG.test(msg.to) ? languageName(msg.to, ui) : null;
+  const from = isLang(msg.from) ? languageName(msg.from, ui) : null;
+  const to = isLang(msg.to) ? languageName(msg.to, ui) : null;
   const pair = from && to ? ` from ${from} to ${to}` : "";
   const view = {
     original: ["", "Translate this message"],
@@ -537,8 +556,8 @@ function cleanSettingsChanges(changes, fromPage) {
   const out = {};
   for (const [k, v] of Object.entries(changes || {})) {
     if (!fromPage && !CONTENT_SETTINGS.has(k)) continue;
-    if (k === "targetLang" && LANG.test(v)) out[k] = v;
-    else if (k === "neverLangs" && Array.isArray(v)) out[k] = [...new Set(v.filter((x) => LANG.test(x)))].slice(0, 200);
+    if (k === "targetLang" && isLang(v)) out[k] = v;
+    else if (k === "neverLangs" && Array.isArray(v)) out[k] = [...new Set(v.filter(isLang))].slice(0, 200);
     else if (["offerBanner", "autoTranslate", "debug"].includes(k) && typeof v === "boolean") out[k] = v;
   }
   return out;
@@ -557,15 +576,27 @@ browser.runtime.onConnect.addListener((port) => {
   }
   if (port.name === "omt-session") handlePort(port);
   else if (port.name === "omt-download" && fromOwnPage(port.sender)) {
+    // The settings page may close while downloading: the download goes on
+    // (an email may be waiting for the same pack), it just isn't told anymore.
+    let closed = false;
+    port.onDisconnect.addListener(() => (closed = true));
+    const reply = (m) => {
+      if (closed) return;
+      try {
+        port.postMessage(m);
+      } catch {
+        closed = true;
+      }
+    };
     port.onMessage.addListener(async (msg) => {
       const keys = (Array.isArray(msg?.keys) ? msg.keys : []).filter((k) => typeof k === "string").slice(0, 10);
       try {
         log("options", "download", { keys });
-        await downloadKeys(keys, (loaded, total) => port.postMessage({ cmd: "progress", loaded, total }));
-        port.postMessage({ cmd: "downloaded" });
+        await downloadKeys(keys, (loaded, total) => reply({ cmd: "progress", loaded, total }));
+        reply({ cmd: "downloaded" });
       } catch (error) {
         logError("options", "download-failed", { keys, error });
-        port.postMessage({ cmd: "error", message: error.message });
+        reply({ cmd: "error", message: error.message });
       }
     });
   } else {
@@ -580,7 +611,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     case "getSettings":
       return getSettings();
     case "setSettings":
-      return setSettings(cleanSettingsChanges(msg.changes, page));
+      return setSettings(cleanSettingsChanges(msg.changes, page), { addNever: !page });
     case "listLanguages":
       return listLanguages({ refresh: page && !!msg.refresh });
     case "openOptions":

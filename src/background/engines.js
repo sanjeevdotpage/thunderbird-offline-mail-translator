@@ -230,15 +230,15 @@ function send(engine, texts, html) {
 // Another language waits this long at most for a running translation to finish.
 export const SWITCH_WAIT_MS = 2 * 60 * 1000;
 
-/** Waits until nobody uses this engine (or the wait times out). */
-function whenFree(engine) {
-  if (!engine.leases) return Promise.resolve();
+/** Waits until nobody uses this engine; resolves false if `ms` passed first. */
+function whenFree(engine, ms = SWITCH_WAIT_MS) {
+  if (!engine.leases) return Promise.resolve(true);
   return new Promise((resolve) => {
-    const timer = setTimeout(done, SWITCH_WAIT_MS);
-    function done() {
+    const timer = setTimeout(() => done(false), ms);
+    function done(free = true) {
       clearTimeout(timer);
       engine.onFree = engine.onFree.filter((f) => f !== done);
-      resolve();
+      resolve(free);
     }
     engine.onFree.push(done);
   });
@@ -251,9 +251,12 @@ function whenFree(engine) {
  */
 export async function getEngine(directionKeys) {
   const key = directionKeys.join(">");
-  for (let waited = false; current && current.key !== key && current.leases && !waited; waited = true) {
+  // Waits while another language is in use, also when a third email took the
+  // engine first (checked again after every wake-up), up to SWITCH_WAIT_MS in all.
+  const until = Date.now() + SWITCH_WAIT_MS;
+  while (current && current.key !== key && current.leases && Date.now() < until) {
     log("engine", "switch-waits", { key, busy: current.key });
-    await whenFree(current);
+    if (!(await whenFree(current, until - Date.now()))) break; // waited long enough
   }
   if (!current || current.key !== key) {
     stop("switch");

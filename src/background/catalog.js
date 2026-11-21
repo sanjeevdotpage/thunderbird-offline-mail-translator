@@ -29,6 +29,8 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const LOCATION = /^main-workspace\/translations-models-v2\/[A-Za-z0-9._-]+$/;
 const NAME = /^[A-Za-z0-9._-]{1,100}$/;
 const isSize = (n, max) => Number.isInteger(n) && n > 0 && n <= max;
+// Strings checked as strings: a regex alone would also accept ["de"].
+const matches = (re, v) => typeof v === "string" && re.test(v);
 
 /** Only records with exactly the expected shape and sane sizes are used. */
 export function validRecord(r) {
@@ -36,16 +38,33 @@ export function validRecord(r) {
   return !!(
     r && a &&
     typeof r.id === "string" && NAME.test(r.id) &&
-    LANG.test(r.sourceLanguage) && LANG.test(r.targetLanguage) &&
+    matches(LANG, r.sourceLanguage) && matches(LANG, r.targetLanguage) &&
     FILE_TYPES.has(r.fileType) &&
     typeof r.version === "string" && /^\d+\.\d+(a\d+)?$/.test(r.version) &&
     typeof r.name === "string" && NAME.test(r.name) &&
-    SHA256.test(a.hash) && SHA256.test(r.decompressedHash) &&
+    matches(SHA256, a.hash) && matches(SHA256, r.decompressedHash) &&
     typeof a.location === "string" && LOCATION.test(a.location) &&
     isSize(a.size, LIMITS.fileBytes) && isSize(r.decompressedSize, LIMITS.unpackedBytes)
   );
 }
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** A pack as selectModels makes it, checked again when read back from storage. */
+function validPack(entry) {
+  if (!Array.isArray(entry) || entry.length !== 2) return false;
+  const [key, p] = entry;
+  return !!(
+    p && typeof p === "object" && key === p.key && p.key === `${p.from}-${p.to}` &&
+    matches(LANG, p.from) && matches(LANG, p.to) &&
+    typeof p.version === "string" && /^\d+\.\d+$/.test(p.version) &&
+    Array.isArray(p.files) && p.files.length > 0 && p.files.length <= 10 &&
+    p.files.every((f) =>
+      f && FILE_TYPES.has(f.fileType) && matches(NAME, f.id) && matches(NAME, f.name) &&
+      matches(SHA256, f.hash) && matches(SHA256, f.decompressedHash) && matches(LOCATION, f.location) &&
+      isSize(f.size, LIMITS.fileBytes) && isSize(f.decompressedSize, LIMITS.unpackedBytes)) &&
+    isSize(p.bytes, LIMITS.packBytes)
+  );
+}
 
 /** Mirrors Firefox's Remote Settings filters for a desktop, release-channel build. */
 function usableOnDesktopRelease(record) {
@@ -166,7 +185,10 @@ async function fetchRecords() {
  */
 export async function getCatalog({ refresh = false, strict = false } = {}) {
   const { [CACHE_KEY]: stored } = await browser.storage.local.get(CACHE_KEY);
-  const cache = stored?.version === CACHE_VERSION && Array.isArray(stored.models) ? stored : null;
+  // A stored copy is used only if every entry is still well-formed; otherwise it's fetched again.
+  const cache = stored?.version === CACHE_VERSION && Array.isArray(stored.models) && Number.isFinite(stored.fetchedAt) &&
+    stored.models.length <= 1000 && stored.models.every(validPack) ? stored : null;
+  if (stored && !cache) logWarn("catalog", "cache-invalid", {});
   const fresh = cache && Date.now() - cache.fetchedAt < MAX_AGE_MS;
   if (cache && fresh && !refresh) return new Map(cache.models);
 

@@ -79,7 +79,7 @@ function safeString(value, knownOnly = false) {
 
 /** Source locations of our own scripts only, e.g. "message.js:120". */
 function safeStack(stack) {
-  const frames = String(stack || "").match(/[a-z-]+\.(?:js|mjs):\d+/g) || [];
+  const frames = String(stack || "").slice(0, 4000).match(/[a-z-]+\.(?:js|mjs):\d+/g) || [];
   return [...new Set(frames)].slice(0, 4).join(" ");
 }
 
