@@ -952,7 +952,13 @@
     report("translating", from, to);
     dlog("batch", { from: batchStart, to: batchEnd, of: units.length, chars });
     mark("textReady");
-    port?.postMessage({ cmd: "translate", from, to, units: units.slice(batchStart, batchEnd).map((u) => u.innerHTML) });
+    // excluded: nothing to send, yet the email shows readable text (marked "don't
+    // translate", protected or too large). An encrypted email Thunderbird couldn't
+    // decrypt shows none. Thunderbird's own header block doesn't count.
+    port?.postMessage({
+      cmd: "translate", from, to, units: units.slice(batchStart, batchEnd).map((u) => u.innerHTML),
+      excluded: !units.length && LETTER.test(sampleText(2000)),
+    });
   }
 
   /** Says how much of the email stayed in the original language. */

@@ -62,7 +62,7 @@ function validPack(entry) {
       f && FILE_TYPES.has(f.fileType) && matches(NAME, f.id) && matches(NAME, f.name) &&
       matches(SHA256, f.hash) && matches(SHA256, f.decompressedHash) && matches(LOCATION, f.location) &&
       isSize(f.size, LIMITS.fileBytes) && isSize(f.decompressedSize, LIMITS.unpackedBytes)) &&
-    isSize(p.bytes, LIMITS.packBytes)
+    isSize(p.bytes, LIMITS.packBytes) && p.bytes === p.files.reduce((n, f) => n + f.size, 0)
   );
 }
 

@@ -114,17 +114,41 @@ async function listLanguages({ refresh = false } = {}) {
 // Anything else, including errors or an unknown answer, blocks translation.
 const ALLOWED_DECRYPTION = new Set(["none", "skipped", "success"]);
 
+// Thunderbird answers "which email is shown" only once the email has finished
+// loading. An email with an empty <iframe> (no address, or about:blank) never
+// finishes on Thunderbird 160, so every question the translation depends on has
+// a time limit; no answer blocks translating (never a hang).
+export const DISPLAY_ANSWER_MS = 10000;
+const NO_ANSWER = Symbol("no answer");
+
+/** Thunderbird's answer, or NO_ANSWER after the time limit. The timer is always cleared. */
+function answerWithin(scope, call, details) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      logWarn(scope, "no-answer", { ...details, ms: DISPLAY_ANSWER_MS });
+      resolve(NO_ANSWER);
+    }, DISPLAY_ANSWER_MS);
+  });
+  // Called inside a promise, so an error thrown at once (e.g. a tab just closed)
+  // is a rejection too and still clears the timer.
+  return Promise.race([Promise.resolve().then(call), late]).finally(() => clearTimeout(timer));
+}
+
+const displayedMessage = (tabId) =>
+  answerWithin("display", () => messenger.messageDisplay.getDisplayedMessage(tabId), { tabId }).then((m) => (m === NO_ANSWER ? null : m));
+
 /** Returns {status, messageId}. status: "none" | "skipped" | "success" | "fail" | "unknown". */
 async function decryptionStatus(tabId) {
   const t0 = performance.now();
   try {
-    const msg = await messenger.messageDisplay.getDisplayedMessage(tabId);
+    const msg = await displayedMessage(tabId);
     if (!msg) {
       logWarn("decrypt-check", "no-displayed-message", { tabId });
       return { status: "unknown", messageId: null };
     }
-    const full = await messenger.messages.getFull(msg.id, { decrypt: false });
-    const status = typeof full?.decryptionStatus === "string" ? full.decryptionStatus : "unknown";
+    const full = await answerWithin("decrypt-check", () => messenger.messages.getFull(msg.id, { decrypt: false }), { tabId });
+    const status = full !== NO_ANSWER && typeof full?.decryptionStatus === "string" ? full.decryptionStatus : "unknown";
     log("decrypt-check", "status", { tabId, status, ms: Math.round(performance.now() - t0) });
     return { status, messageId: msg.id };
   } catch (error) {
@@ -134,7 +158,7 @@ async function decryptionStatus(tabId) {
 }
 
 const displayedMessageId = (tabId) =>
-  messenger.messageDisplay.getDisplayedMessage(tabId).then((m) => m?.id ?? null, () => null);
+  displayedMessage(tabId).then((m) => m?.id ?? null, () => null);
 
 /** A translation refused by the decryption check: tells the message view why. */
 class Blocked extends Error {
@@ -181,6 +205,10 @@ let sessionCounter = 0;
 function handlePort(port) {
   const sid = ++sessionCounter;
   let cancelled = false;
+  // Settles when the message view goes away, so a translation waiting on the
+  // check ends at once and lets its engine go.
+  let onCancel;
+  const whenCancelled = new Promise((resolve) => (onCancel = resolve));
   // Set by a successful "prepare"; "download" and "translate" require it.
   let approved = null; // {from, to, messageId, keys}
   // The engine starts while the message view gets the text ready ("warm-up").
@@ -193,6 +221,7 @@ function handlePort(port) {
   log("session", "open", { sid, tabId });
   port.onDisconnect.addListener(() => {
     cancelled = true;
+    onCancel();
     dropWarm();
     log("session", "closed", { sid });
   });
@@ -271,8 +300,9 @@ function handlePort(port) {
         if (!units.length) {
           // Nothing to translate: the check still decides what the message view says.
           await gate;
-          // An encrypted email without readable text wasn't decrypted.
-          if ((await checked.check).status === "skipped") throw new Blocked("encrypted");
+          // An encrypted email without readable text wasn't decrypted. Text that is
+          // there but left out (marked "don't translate", too large) was readable.
+          if ((await checked.check).status === "skipped" && msg.excluded !== true) throw new Blocked("encrypted");
           // The message view knows why there's no text (none, too large, marked).
           log("session", "no-text", { sid });
           send({ cmd: "done" });
@@ -299,7 +329,7 @@ function handlePort(port) {
               throw new Error("This email changed while translating. Try again.");
             }
           };
-          finished = await translateAll(engine, units, (i, html) => send({ cmd: "unit", i, html }), () => cancelled, beforeDeliver);
+          finished = await translateAll(engine, units, (i, html) => send({ cmd: "unit", i, html }), () => cancelled, beforeDeliver, whenCancelled);
         } finally {
           engine.release();
         }
@@ -347,7 +377,7 @@ export function makeChunks(units) {
  * email also starts helper workers); results are delivered in order, each group
  * only after `beforeDeliver` has passed. Returns false if cancelled.
  */
-function translateAll(engine, units, deliver, isCancelled, beforeDeliver = async () => {}) {
+function translateAll(engine, units, deliver, isCancelled, beforeDeliver = async () => {}, whenCancelled = new Promise(() => {})) {
   const chunks = makeChunks(units);
   const results = new Map();
   let next = 0;
@@ -361,6 +391,12 @@ function translateAll(engine, units, deliver, isCancelled, beforeDeliver = async
       reject(error);
     };
     beforeDeliver().catch(fail); // a failed check stops everything early
+    // Cancelled while groups wait for the check: stop now (the engine is released by the caller).
+    whenCancelled.then(() => {
+      if (over) return;
+      over = true;
+      resolve(false);
+    });
     const pump = () => {
       if (over) return;
       if (isCancelled()) {
@@ -502,7 +538,7 @@ async function selfTest() {
     const replies = [];
     for (const tab of tabs) {
       if (!["mail", "messageDisplay"].includes(tab.type)) continue;
-      const msg = await messenger.messageDisplay.getDisplayedMessage(tab.id).catch(() => null);
+      const msg = await displayedMessage(tab.id).catch(() => null);
       if (!msg) continue;
       const r = await browser.tabs.sendMessage(tab.id, { cmd: "ping" }).catch((e) => ({ error: e.message }));
       replies.push(r?.error ? `tab ${tab.id}: no answer (${r.error})` : `tab ${tab.id}: ok, language ${r?.detected || "unknown"}, state ${r?.state}`);
@@ -668,7 +704,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
  * displayed message and is left alone. The script itself refuses to run twice.
  */
 async function injectIfMissing(tabId) {
-  const msg = await messenger.messageDisplay.getDisplayedMessage(tabId).catch(() => null);
+  const msg = await displayedMessage(tabId).catch(() => null);
   if (!msg) return false;
   const answers = await browser.tabs.sendMessage(tabId, { cmd: "ping" }).then(() => true, () => false);
   if (answers) return false;

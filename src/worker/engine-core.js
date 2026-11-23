@@ -18,7 +18,7 @@
     trgvocab: 64,
   };
 
-  const WHITESPACE_REGEX = /^(\s*)(.*?)(\s*)$/s;
+  const SPACE = /\s/;
   const FULL_WIDTH_PUNCTUATION_REGEX = /([。！？])“/g;
   const FULL_WIDTH_LANGS = ["ja", "ko", "zh"];
 
@@ -100,7 +100,13 @@
   }
 
   function cleanText(sourceLanguage, text) {
-    const m = WHITESPACE_REGEX.exec(text);
+    // Leading and trailing whitespace, found by walking in from each end: time
+    // proportional to the text (a regex here was quadratic on long runs of spaces).
+    let start = 0;
+    let end = text.length;
+    while (start < end && SPACE.test(text[start])) start++;
+    while (end > start && SPACE.test(text[end - 1])) end--;
+    const m = [text, text.slice(0, start), text.slice(start, end), text.slice(end)];
     let cleaned = m[2].replaceAll("­", "");
     if (FULL_WIDTH_LANGS.includes(sourceLanguage.split("-")[0])) {
       cleaned = cleaned.replaceAll(FULL_WIDTH_PUNCTUATION_REGEX, "$1 “");

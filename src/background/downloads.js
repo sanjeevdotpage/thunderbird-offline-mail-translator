@@ -142,7 +142,9 @@ async function downloadFile(file, onBytes) {
 }
 
 async function doDownload(pack, entry) {
-  if (pack.bytes > LIMITS.packBytes) throw new Error(`Language pack ${pack.key} is too large.`);
+  // The total is added up from the files themselves, not taken from the pack.
+  const total = Array.isArray(pack.files) ? pack.files.reduce((n, f) => n + (Number.isInteger(f?.size) ? f.size : Infinity), 0) : Infinity;
+  if (!(total <= LIMITS.packBytes) || pack.bytes !== total) throw new Error(`Language pack ${pack.key} is too large.`);
   for (const file of pack.files) {
     await downloadFile(file, (n) => {
       entry.loaded += n;

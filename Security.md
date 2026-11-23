@@ -4,8 +4,9 @@
 
 - Several security audits by AI agents, one after each major change. Every finding was fixed or consciously accepted; accepted ones are noted below.
 - Our own edge-case reviews between audits.
-- Unit tests (about 190) covering the security checks: decryption gate, HTML sanitizing, resource audit, download and hash checks, size and time limits, sender checks and log redaction. The tests are kept locally and aren't part of this repository.
-- Mutation testing of the core logic, to find code the tests don't really check.
+- Unit tests (about 240) covering the security checks: decryption gate, HTML sanitizing, resource audit, download and hash checks, size and time limits, sender checks and log redaction. The tests are kept locally and aren't part of this repository.
+- Mutation testing of all add-on code (about 80% of deliberate code changes caught; every surviving one in the security code reviewed, and the real test gaps closed).
+- The message-view unit cases also run in real Thunderbird (140 and 160), where its own HTML parser, CSS and plain-text rendering decide: links and protected text, layout and column cases, nesting and size limits, emails marked "don't translate", frames, and 40 hostile engine outputs run through the cleaning step in Thunderbird's own parser, also written out and read back: 0 problems.
 - End-to-end tests in an isolated Thunderbird (temporary profile, fake home folder, made-up emails). Real profiles and user data are never used.
 
 This is not a professional third-party audit.
@@ -21,7 +22,7 @@ This is not a professional third-party audit.
 ### Encrypted mail
 - Translation is gated on Thunderbird's decryption status. Errors and unknown answers block it.
 - Visible encrypted text (PGP armor), including hidden armor, blocks translation.
-- An encrypted email with no readable text is reported as not decrypted.
+- An encrypted email with no readable text is reported as not decrypted. A decrypted one whose text is all left out (marked "don't translate" or too large) gets that message instead.
 - No result is delivered before the check passes, and each part is checked against the email still being shown.
 - Tested with real OpenPGP mail using throwaway keys: decryptable mail is translated, undecryptable mail is blocked.
 
@@ -41,6 +42,7 @@ This is not a professional third-party audit.
 - Unpacking writes into a fixed-size buffer, so an oversized "zip bomb" can't use up memory.
 - Mozilla's language list is size-capped and each record is validated (types, sizes, hashes, addresses). The stored copy is checked again each time it's read, and fetched again if anything is off.
 - A download shared by the settings page and an email keeps going if one of them closes; a failed download stops its network request.
+- A pack's total size is added up from its files (stored list and before downloading), so a wrong total can't get past the 400 MB limit.
 - Stored language packs are checked against their SHA-256 before the engine loads them. A pack stored in any other form (only pre-1.0 development builds made those) is refused and removed, so it's downloaded again.
 - Updates are only offered for installed packs with a newer Mozilla version, and nothing is downloaded without asking.
 
@@ -51,11 +53,12 @@ This is not a professional third-party audit.
 
 ### Resource limits and robustness
 - Size limits on emails, text pieces and nesting depth; very large emails are refused or translated in parts.
-- Checks on email text take time proportional to its length: no pattern can backtrack (a crafted 200,000-character link text took 70 s with the earlier address check, now a few ms).
+- Checks on email text take time proportional to its length: no pattern can backtrack (a crafted 200,000-character link text took 70 s with the earlier address check, now a few ms). The same holds in the engine's worker: trimming spaces around a piece took 1.6 s for 45,000 spaces on Thunderbird 160 and made the engine fail on 140; it now walks in from both ends.
 - Time limits on engine start-up and on each translation; a stuck or crashed engine is stopped.
 - The number of parallel engines is capped, and idle engines shut down.
 - Switching languages waits for a running translation instead of breaking it, also when several emails ask for different languages at once.
 - Cancelling or closing the bar while translating resets the toolbar badge.
+- Asking Thunderbird which email is shown, and the decryption check, each have a 10-second limit: with no answer (seen on Thunderbird 160 for emails with an empty `<iframe>`), translating is refused with a message instead of hanging. Closing or cancelling while results wait for the check lets the engine go at once.
 
 ## Accepted trade-offs
 
