@@ -46,7 +46,7 @@ Thunderbird doesn't give add-ons Firefox's fast built-in math for the engine, so
 
 ## Requirements
 
-Thunderbird 140 or newer. Tested on Thunderbird **140.17.0esr** and **160.0** (macOS).
+Thunderbird 140 or newer. Tested on Thunderbird **162.0**, **153.9.0esr**, **140.17.0esr** and **160.0** (macOS).
 
 ## Build the .xpi
 

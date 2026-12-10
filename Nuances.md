@@ -1,6 +1,6 @@
 # Thunderbird nuances
 
-Thunderbird-specific behaviour found while building this add-on (tested on Thunderbird 140.17.0esr and 160.0), with what we did about each. The architecture is described in README.md.
+Thunderbird-specific behaviour found while building this add-on (tested on Thunderbird 162.0, 153.9.0esr, 140.17.0esr and 160.0), with what we did about each. The architecture is described in README.md.
 
 ## Message view and content script
 
@@ -112,7 +112,7 @@ An early development build's debug log already showed the same per-character spe
 
 | Nuance | Action |
 |---|---|
-| Thunderbird 128 ESR has had no release since 128.14.0; Mozilla's updater moved a 128 test copy straight to 140.17. | Minimum is 140.0. Tested on 140.17.0esr and 160.0. |
+| Thunderbird 128 ESR has had no release since 128.14.0; Mozilla's updater moved a 128 test copy straight to 140.17. | Minimum is 140.0. Tested on 162.0, 153.9.0esr, 140.17.0esr and 160.0. |
 | The mail API definitions the add-on uses (`messages.getFull` with `decrypt` and `decryptionStatus`, `messageDisplay`, `messageDisplayScripts`, `messageDisplayAction`) are identical in 128, 140 and 160. | Noted (compared from the schemas inside each Thunderbird). |
 | `data_collection_permissions` (the store's "what data does it collect") is supported by the 140 and 160 manifest rules. | Declared as `none`. |
 
